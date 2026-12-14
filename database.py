@@ -1,7 +1,7 @@
 import sqlite3
 from pathlib import Path
 
-DB_PATH = Path(__file__).parent / "haven_lodge.db"
+DB_PATH = Path("haven_lodge.db")
 
 
 def get_connection() -> sqlite3.Connection:
@@ -12,48 +12,49 @@ def get_connection() -> sqlite3.Connection:
 
 
 def init_db() -> None:
-    with get_connection() as conn:
+    conn = get_connection()
+    try:
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS room_types (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,
-                description TEXT NOT NULL,
                 nightly_rate REAL NOT NULL CHECK (nightly_rate > 0),
                 max_guests INTEGER NOT NULL CHECK (max_guests > 0),
-                amenities TEXT NOT NULL
+                amenities TEXT NOT NULL,
+                photo_url TEXT
             );
 
             CREATE TABLE IF NOT EXISTS rooms (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 room_number TEXT NOT NULL UNIQUE,
                 room_type_id INTEGER NOT NULL,
-                floor INTEGER NOT NULL,
-                status TEXT NOT NULL DEFAULT 'available'
-                    CHECK (status IN ('available', 'occupied', 'maintenance')),
-                FOREIGN KEY (room_type_id) REFERENCES room_types(id)
+                floor INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'available',
+                FOREIGN KEY (room_type_id) REFERENCES room_types (id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS reservations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                booking_reference TEXT NOT NULL UNIQUE,
                 room_id INTEGER NOT NULL,
                 guest_name TEXT NOT NULL,
-                guest_email TEXT NOT NULL,
-                guest_phone TEXT NOT NULL,
                 check_in DATE NOT NULL,
                 check_out DATE NOT NULL,
-                total_amount REAL NOT NULL,
-                status TEXT NOT NULL DEFAULT 'confirmed'
-                    CHECK (status IN ('confirmed', 'checked_in', 'checked_out', 'cancelled')),
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (room_id) REFERENCES rooms(id),
-                CHECK (check_out > check_in)
+                guests INTEGER NOT NULL CHECK (guests > 0),
+                status TEXT NOT NULL DEFAULT 'confirmed',
+                CHECK (check_out > check_in),
+                FOREIGN KEY (room_id) REFERENCES rooms (id) ON DELETE CASCADE
             );
             """
         )
 
+        columns = [
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(room_types)").fetchall()
+        ]
+        if "photo_url" not in columns:
+            conn.execute("ALTER TABLE room_types ADD COLUMN photo_url TEXT")
 
-if __name__ == "__main__":
-    init_db()
-    print(f"Database initialized at {DB_PATH}")
+        conn.commit()
+    finally:
+        conn.close()
