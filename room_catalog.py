@@ -1,37 +1,27 @@
-from datetime import date, datetime
-from database import get_connection, init_db
+from datetime import date
+from typing import Any, Optional
+from database import get_connection
 
 
-def _parse_date(value: str | date) -> date:
+def _normalize_date(value: date | str) -> str:
     if isinstance(value, date):
-        return value
-    return datetime.strptime(value, "%Y-%m-%d").date()
+        return value.isoformat()
+    return str(value)
 
 
 def get_available_rooms(
-    check_in: str | date | None = None,
-    check_out: str | date | None = None,
+    check_in: date | str,
+    check_out: date | str,
     guests: int = 1,
-    room_type: str | None = None,
-) -> list[dict]:
-    """
-    Fetch available rooms with capacity, amenities, and nightly rates.
-    If check_in and check_out are provided, excludes rooms with overlapping
-    confirmed or checked_in reservations.
-    """
-    init_db()
+    room_type: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    check_in_str = _normalize_date(check_in)
+    check_out_str = _normalize_date(check_out)
 
+    if check_out_str <= check_in_str:
+        raise ValueError("check_out must be after check_in")
     if guests < 1:
-        raise ValueError("guests must be at least 1.")
-
-    has_dates = check_in is not None or check_out is not None
-    if has_dates:
-        if check_in is None or check_out is None:
-            raise ValueError("Both check_in and check_out must be provided together.")
-        start = _parse_date(check_in)
-        end = _parse_date(check_out)
-        if end <= start:
-            raise ValueError("check_out must be after check_in.")
+        raise ValueError("guests must be at least 1")
 
     query = """
         SELECT
@@ -43,32 +33,32 @@ def get_available_rooms(
             rt.name AS room_type,
             rt.nightly_rate,
             rt.max_guests,
-            rt.amenities
+            rt.amenities,
+            rt.photo_url
         FROM rooms r
         JOIN room_types rt ON r.room_type_id = rt.id
-        WHERE r.status != 'maintenance'
+        WHERE r.status = 'available'
           AND rt.max_guests >= ?
-    """
-    params: list = [guests]
-
-    if has_dates:
-        query += """
-          AND r.id NOT IN (
-              SELECT res.room_id
+          AND NOT EXISTS (
+              SELECT 1
               FROM reservations res
-              WHERE res.status IN ('confirmed', 'checked_in')
-                AND date(?) < date(res.check_out)
-                AND date(?) > date(res.check_in)
+              WHERE res.room_id = r.id
+                AND res.status != 'cancelled'
+                AND res.check_in < ?
+                AND res.check_out > ?
           )
-        """
-        params.extend([start.isoformat(), end.isoformat()])
+    """
+    params: list[Any] = [guests, check_out_str, check_in_str]
 
-    if room_type and room_type.strip():
-        query += " AND LOWER(rt.name) = LOWER(?)"
-        params.append(room_type.strip())
+    if room_type and room_type != "All":
+        query += " AND rt.name = ?"
+        params.append(room_type)
 
     query += " ORDER BY rt.nightly_rate ASC, r.room_number ASC"
 
-    with get_connection() as conn:
+    conn = get_connection()
+    try:
         rows = conn.execute(query, params).fetchall()
         return [dict(row) for row in rows]
+    finally:
+        conn.close()
